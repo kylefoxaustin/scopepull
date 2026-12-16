@@ -24,7 +24,7 @@ night and target, ready for a stacker — Unistellar **Odyssey Pro** over its Wi
   owl, who does the same thing with a bigger button. Safe to re-run: it only ever takes what's
   missing, and it never writes to the scope.
 - 🔭 **More than one telescope** — the Odyssey Pro's HTTP API and the Seestar's folder-full-of-subs
-  behind the same four commands. A Dwarf is next.
+  behind the same four commands. A Draco is next.
 - 🧬 **Raw science data** — deep-sky frames as raw **Bayer** mosaics, with FITS headers filled in
   (`BAYERPAT`, `EXPTIME`, `GAIN`, `RA`/`DEC`, `DATE-OBS`). The Odyssey's `BAYERPAT` is **measured
   from the pixels** — the export is **RGGB as stored** even though the sensor is GBRG (see
