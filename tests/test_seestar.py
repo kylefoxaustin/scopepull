@@ -127,3 +127,122 @@ def test_a_scope_that_vanishes_is_unreachable_not_a_traceback(tmp_path):
     res = pull_seestar(tmp_path / "gone" / "MyWorks", tmp_path / "archive", Log(lines.append))
     assert res.code == EXIT_UNREACHABLE and res.copied == 0
     assert any("stopped answering" in line for line in lines)
+
+
+# ---- where the scope is, off Windows ----------------------------------------
+# Linux has no drive letters and no `\\seestar`: a USB Seestar is a volume under
+# /media, and the Wi-Fi share is a folder gvfs mounts on request. These drive
+# find_seestar through fakes of the three OS seams (resolver, mounts, gio).
+
+import sys  # noqa: E402
+
+import pytest  # noqa: E402
+
+from scopepull.scopes import seestar as mod  # noqa: E402
+
+not_windows = pytest.mark.skipif(sys.platform == "win32", reason="Linux/macOS share handling")
+
+
+def _share_in_gvfs(gvfs: Path, host: str) -> Path:
+    """What gvfs makes of `smb://<host>/EMMC Images`: the share root, holding
+    MyWorks directly (no `EMMC Images` level; that's the share's own name)."""
+    share = gvfs / f"smb-share:server={host},share=emmc%20images"
+    sub = share / "MyWorks" / "M 31_sub"
+    sub.mkdir(parents=True)
+    (sub / "Light_M 31_10.0s_LP_20260919-235900.fit").write_bytes(b"SIMPLE" + b"\0" * 100)
+    return share
+
+
+def _off_the_network(monkeypatch, tmp_path: Path, ip: str = "10.0.0.5") -> Path:
+    """No USB, both hostnames resolve to `ip`, nothing mounted yet."""
+    gvfs = tmp_path / "gvfs"
+    gvfs.mkdir()
+    monkeypatch.setattr(mod, "_gvfs_dir", lambda: gvfs)
+    monkeypatch.setattr(mod, "_resolve", lambda h: ip)
+    monkeypatch.setattr(mod, "_cifs_mount", lambda h: None)
+    monkeypatch.setattr(mod, "usb_mounts", lambda: [])
+    monkeypatch.setattr(mod.time, "sleep", lambda s: None)
+    return gvfs
+
+
+def test_unc_host_reads_both_slashes():
+    assert mod._unc_host(r"\\seestar\EMMC Images") == "seestar"
+    assert mod._unc_host("//192.168.1.50/EMMC Images") == "192.168.1.50"
+    assert mod._unc_host("/media/kyle/EMMC Images") is None
+    assert mod._unc_host("seestar") is None
+
+
+@not_windows
+def test_find_mounts_the_share_once_for_both_names(tmp_path, monkeypatch):
+    gvfs = _off_the_network(monkeypatch, tmp_path)
+    mounted: list[str] = []
+
+    def gio(host, log=None):
+        mounted.append(host)
+        _share_in_gvfs(gvfs, host)
+        return True
+
+    monkeypatch.setattr(mod, "_gio_mount", gio)
+    found = find_seestar(None, quiet())
+    assert found and found.handle.name == "MyWorks"
+    assert found.how == "on Wi-Fi at seestar / seestar.local (10.0.0.5)"
+    assert mounted == ["10.0.0.5"]  # one address, one knock, one line
+
+
+@not_windows
+def test_find_uses_a_share_already_mounted_without_asking_gio(tmp_path, monkeypatch):
+    gvfs = _off_the_network(monkeypatch, tmp_path)
+    _share_in_gvfs(gvfs, "10.0.0.5")
+    monkeypatch.setattr(mod, "_gio_mount", lambda h, log=None: pytest.fail("gio was asked"))
+    found = find_seestar("10.0.0.5", quiet())
+    assert found and found.how == "on Wi-Fi at 10.0.0.5"
+
+
+@not_windows
+def test_a_unc_path_names_a_host_not_a_folder(tmp_path, monkeypatch):
+    gvfs = _off_the_network(monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, "_gio_mount", lambda h, log=None: bool(_share_in_gvfs(gvfs, h)))
+    found = find_seestar(r"\\seestar\EMMC Images", quiet())
+    assert found and found.how == "on Wi-Fi at seestar (10.0.0.5)"
+
+
+@not_windows
+def test_no_share_says_so_once_and_names_the_missing_tool(tmp_path, monkeypatch):
+    _off_the_network(monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, "_gio_mount", lambda h, log=None: False)
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None)
+    found = find_seestar(None, quiet())
+    assert not found and found.code == EXIT_UNREACHABLE
+    assert found.how.count("answers, but no share") == 1
+    assert "gio" in found.how
+
+
+@not_windows
+def test_find_looks_under_media_for_a_usb_seestar(tmp_path, monkeypatch):
+    mw = _myworks(tmp_path / "EMMC Images")  # /media/<user>/<label>/EMMC Images/MyWorks
+    vol = tmp_path / "EMMC Images"
+    monkeypatch.setattr(mod, "usb_mounts", lambda: [vol])
+    monkeypatch.setattr(mod, "_resolve", lambda h: pytest.fail("went to the network"))
+    found = find_seestar(None, quiet())
+    assert found and found.handle == mw and found.how == f"on USB at {vol}"
+
+
+@not_windows
+def test_a_cifs_mount_by_hand_is_found_in_proc_mounts(tmp_path, monkeypatch):
+    mnt = tmp_path / "mnt" / "seestar"
+    _myworks(mnt)
+    mounts = tmp_path / "mounts"
+    mounts.write_text(
+        f"/dev/sda1 / ext4 rw 0 0\n//seestar/EMMC\\040Images {mnt} cifs rw,guest 0 0\n",
+        encoding="utf-8",
+    )
+    real_read = Path.read_text
+
+    def read_text(self, *a, **k):
+        if str(self) == "/proc/mounts":
+            return real_read(mounts, *a, **k)
+        return real_read(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert mod._cifs_mount("seestar") == mnt
+    assert mod._cifs_mount("other") is None

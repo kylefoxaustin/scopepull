@@ -184,10 +184,14 @@ framing mode is real data, and StackingWizard tiles it.
 `--at` says where to look, when looking isn't enough:
 
 ```bash
-scopepull pull --scope seestar --at D:                       # a USB drive
+scopepull pull --scope seestar --at D:                       # a USB drive (Windows)
+scopepull pull --scope seestar --at /media/$USER/EMMC\ Images   # a USB drive (Linux)
 scopepull pull --scope seestar --at 192.168.1.50               # by IP, on Wi-Fi
 scopepull pull --scope seestar --at '\\seestar\EMMC Images'  # the share itself
 ```
+
+Without `--at` it looks on its own: every drive letter (Windows) or everything mounted under
+`/media`, `/run/media` and `/mnt` (Linux), then `seestar` and `seestar.local` on the Wi-Fi.
 
 <details>
 <summary><b>Seestar over Wi-Fi on Windows 11</b></summary>
@@ -206,6 +210,21 @@ Those loosen your laptop's file-sharing client for every share it talks to, whic
 network and is the trade every Seestar owner on a current Windows makes. scopepull does the
 remaining step itself (the guest login that `net use \\seestar\IPC$ /user:guest` would do by hand),
 so after those two lines the Seestar just works. **USB needs none of this.**
+</details>
+
+<details>
+<summary><b>Seestar over Wi-Fi on Linux</b></summary>
+
+Linux has no `\\seestar`. The share gets mounted the way your file manager mounts one, through
+gvfs — `gio mount -a smb://seestar/EMMC%20Images`, as a guest, no password — and from then on it's
+a folder under `/run/user/<uid>/gvfs/`. scopepull runs that `gio mount` itself when it goes looking,
+so on a desktop (GNOME, KDE, XFCE, anything with gvfs) the Seestar just works, and `--at seestar`,
+`--at 192.168.1.50` and `--at '\\seestar\EMMC Images'` all mean the same mount. Unmounting is
+the file manager's eject, or `gio mount -u smb://seestar/EMMC%20Images`.
+
+Headless, or no gvfs: mount it yourself with
+`sudo mount -t cifs '//seestar/EMMC Images' /mnt/seestar -o guest,ro,vers=2.0` and scopepull finds
+a cifs mount of the share on its own, or pass whatever folder you mounted it on with `--at`.
 </details>
 
 ---

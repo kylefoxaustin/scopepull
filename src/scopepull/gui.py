@@ -43,6 +43,10 @@ NAVY, NAVY2, INK, CREAM, MUTE = "#0f172a", "#172033", "#0b1220", "#f4efe6", "#8a
 RED, RED_DARK, RED_LIT = "#d7301c", "#8c1a0f", "#ff6b57"
 MONO = ("Consolas", 10) if sys.platform.startswith("win") else ("DejaVu Sans Mono", 10)
 SANS = ("Segoe UI", 11) if sys.platform.startswith("win") else ("DejaVu Sans", 11)
+# What an empty Seestar box means, in this OS's spelling of the share.
+SEESTAR_HINT = (
+    "USB, then \\\\seestar" if sys.platform.startswith("win") else "USB, then smb://seestar"
+)
 
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform.startswith("win") else 0
 
@@ -376,7 +380,7 @@ DEFAULTS = {
     "pull": False,  # pull off the Odyssey Pro before anything else
     "pull_target": "",  # only observations/targets matching this
     "pull_seestar": False,  # pull off a Seestar (S50 / S50 Pro)
-    "seestar_at": "",  # "" = look (USB drive, then \\seestar); else drive/folder/UNC/host
+    "seestar_at": "",  # "" = look (USB drive, then the share); else drive/folder/UNC/host
     # the quick look (starstack, if it's installed)
     "quick_look": False,  # after the pull, also stack the archive -- fast and rough
     "restack": False,  # redo sessions that already have a stack (one run, then off)
@@ -947,6 +951,7 @@ class App(tk.Tk):
         self._starstack_probed = False  # until then, have_starstack() goes by memory
         self.job = make_job()  # dies with us; takes every child along
         self._build()
+        self._check_fonts()
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         self.after(80, self._pump)
 
@@ -1082,6 +1087,7 @@ class App(tk.Tk):
             shint, text="reading the archive…", fg=MUTE, bg=NAVY, font=(SANS[0], 9), anchor="w"
         )
         self.scope_lbl.pack(side="left", fill="x", expand=True)
+        self._wrap_to_width(self.scope_lbl)
         threading.Thread(target=self._probe_self, daemon=True).start()
         threading.Thread(target=self._check_version, daemon=True).start()
 
@@ -1129,6 +1135,7 @@ class App(tk.Tk):
             zhint, text="looking for a Seestar…", fg=MUTE, bg=NAVY, font=(SANS[0], 9), anchor="w"
         )
         self.seestar_lbl.pack(side="left", fill="x", expand=True)
+        self._wrap_to_width(self.seestar_lbl)
         self.seestar_found = None  # (how, MyWorks path) once the probe answers
         threading.Thread(target=self._probe_seestar, daemon=True).start()
 
@@ -1539,7 +1546,38 @@ class App(tk.Tk):
             )
             self._hint_set(self.target_entry, self.pull_target, "all targets")
         if hasattr(self, "seestar_entry"):
-            self._hint_set(self.seestar_entry, self.seestar_at, "USB, then \\\\seestar")
+            self._hint_set(self.seestar_entry, self.seestar_at, SEESTAR_HINT)
+
+    @staticmethod
+    def _wrap_to_width(label):
+        """A one-line status label wraps at the window's edge instead of
+        running off it: a long `--at` path, or two hosts' worth of "answers,
+        but no share", was disappearing past the right-hand margin."""
+        label.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(e.width - 4, 240)))
+
+    def _check_fonts(self):
+        """Say so, once, when Tk can't see the system's fonts. A Python whose
+        Tk was built without Xft (uv's and pyenv's standalone builds, on Linux)
+        knows only the X11 core fonts: every label comes out in bitmapped
+        'fixed' and '…' is a box. Nothing here can fix that -- the release
+        binary and a distro Python (python3-tk) don't have it -- but the owl
+        can name it instead of just looking wrong."""
+        if sys.platform.startswith("win"):
+            return
+        try:
+            import tkinter.font as tkfont
+
+            actual = tkfont.Font(font=SANS).actual()["family"].lower()
+        except Exception:
+            return
+        if actual != "fixed":
+            return
+        self.say(
+            "(this Python's Tk was built without Xft, so it can't see the system fonts and "
+            "everything is drawn in X11's 'fixed'. The release binary, or a Python with "
+            "python3-tk, draws the owl properly.)\n",
+            "owl",
+        )
 
     # ---- what this app knows about itself -----------------------------------
     def _probe_self(self):
@@ -1899,7 +1937,7 @@ class App(tk.Tk):
         if scope == "seestar":
             at = (
                 self._real(self.seestar_entry, self.seestar_at)
-                or "wherever it is (USB, then \\\\seestar)"
+                or f"wherever it is ({SEESTAR_HINT})"
             )
             self.mode_lbl.config(
                 text=f"copy new subs off the Seestar at {at} into "
@@ -2421,7 +2459,8 @@ class App(tk.Tk):
                 if newest is None or r["pulled_at"] > newest[0]:
                     newest = (r["pulled_at"], iid)
         if not rows:
-            self.tree.insert("", "end", text=f"nothing in {root} yet", tags=("empty",))
+            # the root is on the Odyssey/Seestar lines above; it doesn't fit here
+            self.tree.insert("", "end", text="nothing pulled yet", tags=("empty",))
         n_nights = len({r["night"] for r in rows})
         total = sum(r["integration_s"] for r in rows)
         self.status.config(

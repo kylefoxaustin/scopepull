@@ -3,8 +3,10 @@
 A Seestar keeps every target twice: `MyWorks/<target>/` holds its own stacked
 result, and `MyWorks/<target>_sub/` holds the sub-frames, one `.fit` plus a
 `.jpg` twin and a `_thn.jpg` thumbnail each. Plugged in over USB the eMMC mounts
-as a drive letter; on Wi-Fi in station mode it's a passwordless guest Samba
-share, `\\\\seestar\\EMMC Images`. Either way the pull is a copy: every `.fit`
+as a drive letter (a volume under /media on Linux); on Wi-Fi in station mode
+it's a passwordless guest Samba share, `\\\\seestar\\EMMC Images`, which Windows
+opens as a UNC path and Linux mounts through gvfs (`gio mount`, the file
+manager's way) so it's a folder too. Either way the pull is a copy: every `.fit`
 the archive hasn't got, into `<root>/<night>/<target>/`. Nothing to install on
 the scope, no API to version, and the scope is only ever read.
 
@@ -27,14 +29,17 @@ RA/DEC per frame, FILTER LP or IRCUT.
 from __future__ import annotations
 
 import datetime
+import os
 import re
 import shutil
 import socket
 import string
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from ..config import Config
 from ..fsutil import replace_retry, unlink_retry
@@ -63,9 +68,19 @@ _STAMP = re.compile(r"_(\d{4})(\d{2})(\d{2})-(\d{2})\d{4}")
 NOT_FOUND_HELP = (
     "  USB: plug the scope in and wait for its drive to appear.",
     "  Wi-Fi: station mode on in the Seestar app, laptop on the same network.",
-    "  If Windows still can't see it, see 'Seestar over Wi-Fi' in the README",
-    "  (two one-line SMB settings, once per machine).",
+) + (
+    (
+        "  If Windows still can't see it, see 'Seestar over Wi-Fi' in the README",
+        "  (two one-line SMB settings, once per machine).",
+    )
+    if sys.platform == "win32"
+    else (
+        "  The share is mounted through `gio` (the file manager's SMB); without it,",
+        "  mount the share yourself and pass the folder with --at.",
+    )
 )
+# Where a desktop Linux puts a USB drive. macOS is /Volumes; it costs nothing.
+USB_MOUNT_DIRS = ("/media", "/run/media", "/mnt", "/Volumes")
 
 
 def _is_pathish(spec: str) -> bool:
@@ -137,41 +152,175 @@ def _unc(ip: str) -> str:
     return f"//{ip}/{SEESTAR_SHARE}"
 
 
+def _unc_host(spec: str) -> str | None:
+    """The host out of `\\\\seestar\\EMMC Images` or `//192.168.1.50/EMMC Images`,
+    or None if `spec` isn't that shape."""
+    if not (spec.startswith("\\\\") or spec.startswith("//")):
+        return None
+    host = spec.lstrip("\\/").replace("\\", "/").split("/", 1)[0]
+    return host or None
+
+
+def usb_mounts() -> list[Path]:
+    """Every removable volume a desktop Linux (or macOS) has mounted: the
+    children of /media/<user>, /run/media/<user>, /mnt and /Volumes, two levels
+    deep. Windows has drive letters instead and never comes here."""
+    found: list[Path] = []
+    for top in USB_MOUNT_DIRS:
+        base = Path(top)
+        try:
+            kids = sorted(base.iterdir())
+        except OSError:
+            continue
+        for kid in kids:
+            found.append(kid)
+            try:
+                found.extend(sorted(k for k in kid.iterdir() if k.is_dir()))
+            except OSError:
+                continue
+    return found
+
+
+def _gvfs_dir() -> Path:
+    """Where GNOME/KDE's gvfs shows the shares it has mounted, as plain folders."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime) / "gvfs"
+
+
+def _gvfs_share(host: str) -> Path | None:
+    """The gvfs folder for the scope's share on `host`, if it is mounted. gvfs
+    names it `smb-share:server=<host>,share=<share>`, lower-cased and
+    URL-encoded (`emmc%20images`); match case-blind in case that ever shifts."""
+    want = f"smb-share:server={host},share={quote(SEESTAR_SHARE)}".lower()
+    try:
+        kids = list(_gvfs_dir().iterdir())
+    except OSError:
+        return None
+    for kid in kids:
+        if kid.name.lower() == want:
+            return kid
+    return None
+
+
+def _cifs_mount(host: str) -> Path | None:
+    """A share the user mounted by hand (`mount -t cifs //seestar/'EMMC Images'
+    /mnt/seestar`), read off /proc/mounts."""
+    try:
+        lines = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    want = f"//{host}/{SEESTAR_SHARE}".lower().replace(" ", "\\040")
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 3 and parts[2] in ("cifs", "smb3") and parts[0].lower() == want:
+            return Path(parts[1].replace("\\040", " "))
+    return None
+
+
+def _gio_mount(host: str, log: Log | None = None) -> bool:
+    """Ask gvfs to mount the scope's share, anonymously: `gio mount -a smb://…`.
+    The same thing the file manager does when you open smb://seestar, so it
+    needs a desktop session (a D-Bus session bus and gvfsd). Quiet on failure;
+    the caller's message says the share couldn't be read."""
+    if not shutil.which("gio"):
+        return False
+    url = f"smb://{host}/{quote(SEESTAR_SHARE)}"
+    try:
+        r = subprocess.run(["gio", "mount", "-a", url], capture_output=True, text=True, timeout=45)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout).strip()
+        # already mounted is a success
+        if "already mounted" in err.lower():
+            return True
+        if log:
+            log(f"  (gio couldn't mount {url}: {err[:120]})")
+        return False
+    return True
+
+
+def share_path(host: str, log: Log | None = None) -> str | Path | None:
+    """The scope's share on `host` as a folder this OS can read, mounting it
+    if that's what it takes: a UNC path on Windows (after the guest login), the
+    gvfs or cifs mount on Linux/macOS. None when there's no way to it."""
+    if sys.platform == "win32":
+        _smb_guest(host, log)
+        return _unc(host)
+    for probe in (_gvfs_share, _cifs_mount):
+        p = probe(host)
+        if p:
+            return p
+    if _gio_mount(host, log):
+        # `gio mount` can answer before the folder is there to read (and a
+        # share mounted straight after an unmount shows up empty for a
+        # moment); give the fuse side up to ten seconds to catch up.
+        p = None
+        for _ in range(40):
+            p = _gvfs_share(host)
+            if p and myworks(p):
+                return p
+            time.sleep(0.25)
+        return p
+    return None
+
+
 def find_seestar(spec: str | None = None, log: Log | None = None) -> Found:
     """Where is the scope? `spec` is whatever the user gave `--at`: nothing (go
     looking), a drive or folder (USB), a UNC path, or a hostname/IP (Wi-Fi)."""
     tried: list[str] = []
     if spec:
         spec = spec.strip().strip('"')
-        if _is_pathish(spec):
-            if spec.startswith("\\\\"):
-                _smb_guest(spec.strip("\\").split("\\")[0], log)
+        unc_host = _unc_host(spec)
+        if unc_host and sys.platform != "win32":
+            # `\\\\seestar\\EMMC Images` means nothing to Linux as a path; it names
+            # a host, and the share gets mounted the way this OS mounts shares.
+            hosts = [unc_host]
+        elif _is_pathish(spec):
+            if unc_host:
+                _smb_guest(unc_host, log)
             mw = myworks(spec)
             if mw:
                 return Found(mw, f"at {spec}")
             return Found(None, f"no MyWorks folder at {spec}", EXIT_UNREACHABLE)
-        hosts = [spec]
+        else:
+            hosts = [spec]
     else:
-        # USB first: a drive whose root holds MyWorks. Only Windows mounts the
-        # eMMC as a letter; on Linux/macOS it lands under /media or /Volumes,
-        # which the user can pass with --at.
+        # USB first: a drive whose root holds MyWorks. Windows mounts the eMMC
+        # as a letter; Linux and macOS put it under /media, /run/media or
+        # /Volumes with whatever label the scope gave it.
         if sys.platform == "win32":
             for letter in string.ascii_uppercase[3:]:  # C: is never the scope
                 mw = myworks(f"{letter}:\\")
                 if mw:
                     return Found(mw, f"on USB, drive {letter}:")
+        else:
+            for vol in usb_mounts():
+                mw = myworks(vol)
+                if mw:
+                    return Found(mw, f"on USB at {vol}")
         hosts = list(SEESTAR_HOSTS)
 
+    # `seestar` and `seestar.local` are nearly always the same box: resolve
+    # both, but knock on each address once, and say so once.
+    by_ip: dict[str, list[str]] = {}
     for h in hosts:
         ip = _resolve(h)
         if not ip:
             tried.append(f"{h}: no such host")
             continue
-        _smb_guest(ip, log)
-        mw = myworks(_unc(ip))
+        by_ip.setdefault(ip, []).append(h)
+    for ip, names in by_ip.items():
+        who = " / ".join(names)
+        who = who if who != ip else ""
+        where = share_path(ip, log)
+        mw = myworks(where) if where else None
         if mw:
-            return Found(mw, f"on Wi-Fi at {h} ({ip})")
-        tried.append(f"{h} ({ip}): answers, but no share the owl can read")
+            return Found(mw, f"on Wi-Fi at {who} ({ip})" if who else f"on Wi-Fi at {ip}")
+        why = "answers, but no share the owl can read"
+        if sys.platform != "win32" and not shutil.which("gio"):
+            why += " (no `gio` to mount it with)"
+        tried.append(f"{who} ({ip}): {why}" if who else f"{ip}: {why}")
     return Found(None, "; ".join(tried) if tried else "nothing given", EXIT_UNREACHABLE)
 
 
