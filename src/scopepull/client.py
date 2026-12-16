@@ -195,12 +195,11 @@ class EventPump:
                 self.progress.frames_done = _as_int(data.get("progress"))
                 self.progress.frames_total = _as_int(data.get("nb_frames"))
                 self._started.set()
-            elif status == "ended":
+            elif status == "ended" and self._started.is_set():
                 # "ended" is the build-complete signal, but only meaningful
                 # after we've seen a matching "started" — otherwise it is the
                 # idle/stale state left by a previous (or no) download.
-                if self._started.is_set():
-                    self._ended.set()
+                self._ended.set()
         elif cmd == "obslist":
             pass  # catalog changed; harmless during a pull
         else:
