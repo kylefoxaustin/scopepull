@@ -1593,15 +1593,15 @@ class App(tk.Tk):
         self.starstack = found
         self._starstack_probed = True
         version, exe = found
-        if (version or "") != self.settings.get("starstack_seen", ""):
-            self.settings["starstack_seen"] = version or ""
-            save_settings(self.settings)
+        changed = (version or "") != self.settings.get("starstack_seen", "")
+        self.settings["starstack_seen"] = version or ""
         if version is None:
             self.quick_chk.config(state="disabled", text="quick-look stack (needs starstack)")
             self.install_btn.pack(side="right", padx=(10, 0))
             if self.quick_var.get():
                 self.quick_var.set(False)
                 self.settings["quick_look"] = False
+                changed = True
         else:
             self.install_btn.pack_forget()
             self.install_btn.config(text="Install starstack…")
@@ -1609,6 +1609,8 @@ class App(tk.Tk):
                 state="normal",
                 text=f"quick-look stack after the pull (starstack {version}, fast and rough)",
             )
+        if changed:
+            save_settings(self.settings)  # so the next launch paints the button right
         if not self.running():
             self.button.set_label(self.button_label())
         self._describe()
