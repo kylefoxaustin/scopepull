@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Sync
-        run: uv sync --group dev
+        run: uv sync --locked --group dev
       - name: Ruff
         run: uv run ruff check src tests && uv run ruff format --check src tests
       - name: Mypy
