@@ -6,11 +6,16 @@ name: release
 #   * the wheel + sdist, published to PyPI via Trusted Publishing (OIDC, no
 #     stored token) for `uv tool install scopepull`;
 #   * scopepull.exe for Windows, for people who don't have Python at all;
+#   * a one-file binary for Linux (x86_64), same idea;
 #   * SHA256SUMS.txt, because the exe isn't code-signed (certificates cost
 #     money; this is a hobby) and the README tells people to check the hash.
+#
+# Run it by hand (workflow_dispatch) and it only builds and smoke-tests: nothing
+# is published without a tag.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 env:
   PYINSTALLER_VERSION: "6.22.3"
@@ -111,11 +116,69 @@ jobs:
             dist/SHA256SUMS.txt
             dist/notes.md
 
+  # The same program for Linux. No bootloader drama here (Defender is the
+  # Windows story), so stock PyInstaller. Built on the oldest Ubuntu GitHub
+  # still runs, because a PyInstaller binary needs the glibc it was built
+  # against or newer: the README says which.
+  linux-binary:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: sudo apt-get install -y --no-install-recommends xvfb
+      - run: pip install . "pyinstaller==$PYINSTALLER_VERSION"
+      - run: python -c "import tkinter; print(tkinter.TkVersion)"  # the runner's Python must have Tk to bundle
+      - run: pyinstaller --noconfirm --clean scopepull.spec
+
+      - name: Smoke-test the binary against a synthetic scope
+        run: python smoke_frozen.py dist/scopepull
+
+      # The CLI smoke proves astropy; this proves Tcl/Tk made it into the
+      # binary, the classic way a PyInstaller build fails on Linux. The window
+      # must still be up after a few seconds under a virtual display.
+      - name: Smoke-test the window under Xvfb
+        run: |
+          set +e
+          HOME=$(mktemp -d) timeout 8 xvfb-run -a dist/scopepull
+          rc=$?
+          set -e
+          if [ "$rc" -ne 124 ]; then echo "the window exited early with $rc"; exit 1; fi
+          echo "the window stayed up"
+
+      - name: Prove the desktop entry installs
+        run: |
+          export XDG_DATA_HOME=$(mktemp -d)
+          dist/scopepull --desktop-entry
+          test -f "$XDG_DATA_HOME/applications/scopepull.desktop"
+          test -f "$XDG_DATA_HOME/icons/hicolor/256x256/apps/scopepull.png"
+          cat "$XDG_DATA_HOME/applications/scopepull.desktop"
+
+      - name: Name it, hash it, write the notes
+        run: |
+          v="${{ github.ref_name }}"
+          bin="scopepull-$v-linux-x86_64"
+          cp dist/scopepull "dist/$bin"
+          h=$(sha256sum "dist/$bin" | cut -d' ' -f1)
+          echo "$h  $bin" > dist/SHA256SUMS.txt
+          printf '**SHA256** of `%s`: `%s`  (`sha256sum %s`)\n' "$bin" "$h" "$bin" > dist/notes.md
+          echo "sha256: $h"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-binary
+          path: |
+            dist/scopepull-*-linux-x86_64
+            dist/SHA256SUMS.txt
+            dist/notes.md
+
   pypi-publish:
     # windows-exe too: smoke_frozen.py is the only thing that runs a real pull
     # before a release, and "nothing is released that hasn't pulled" should
     # cover the wheel as well as the exe.
-    needs: [build, windows-exe]
+    needs: [build, windows-exe, linux-binary]
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -130,7 +193,8 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   github-release:
-    needs: [build, windows-exe]
+    needs: [build, windows-exe, linux-binary]
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -143,11 +207,21 @@ jobs:
         with:
           name: windows-exe
           path: exe/
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-binary
+          path: linux/
+      - name: One SHA256SUMS.txt, one set of notes
+        run: |
+          cat exe/SHA256SUMS.txt linux/SHA256SUMS.txt > SHA256SUMS.txt
+          cat exe/notes.md linux/notes.md > notes.md
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/*
             exe/scopepull-*-windows.exe
-            exe/SHA256SUMS.txt
-          body_path: exe/notes.md
+            linux/scopepull-*-linux-x86_64
+            SHA256SUMS.txt
+          body_path: notes.md
           generate_release_notes: true

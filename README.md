@@ -124,6 +124,21 @@ Windows Security → Protection history → Allow, or build it yourself. Nothing
 home, installs anything, or touches a thing outside the archive folder you point it at.
 </details>
 
+### Linux, no Python
+
+Grab `scopepull-<version>-linux-x86_64` from the same release, make it executable, run it:
+
+```bash
+chmod +x scopepull-v0.2.3-linux-x86_64
+./scopepull-v0.2.3-linux-x86_64                   # the owl
+./scopepull-v0.2.3-linux-x86_64 --desktop-entry   # ...and into your app menu (GNOME, KDE, XFCE, …)
+./scopepull-v0.2.3-linux-x86_64 --cli …           # the command line
+```
+
+`sha256sum` it against `SHA256SUMS.txt`, same as the exe. The binary is built on Ubuntu 22.04, so
+it runs on anything with glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+, Fedora 36+, any rolling
+distro. Older than that, use the Python install below; it's the same program.
+
 ### Anywhere, with Python 3.11+
 
 ```bash
