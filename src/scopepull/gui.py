@@ -382,6 +382,10 @@ DEFAULTS = {
     "restack": False,  # redo sessions that already have a stack (one run, then off)
     "out_dir": "",  # "" = next to the frames (stacked/ or stacks/)
     "stackingwizard": "",  # path to StackingWizard.exe; "" = look in the usual places
+    # what the last launch found. The probe runs in the background after the
+    # window is up, so the first paint of the button goes by this and the
+    # probe only redraws it if starstack has come or gone since.
+    "starstack_seen": "",  # its version last time, "" = wasn't there
     # quick-look stacking knobs, passed through to starstack
     "bits16": True,
     "quality": True,
@@ -417,6 +421,7 @@ LABELS = {  # what the main window says when something is off-default
     "seestar_at": lambda v: None,
     "quick_look": lambda v: None,
     "stackingwizard": lambda v: None,
+    "starstack_seen": lambda v: None,
 }
 SETTINGS_FILE = os.path.join(os.path.expanduser("~"), ".scopepull-owl.json")
 # Where the owl kept his settings when he lived in starstack. Read once, so
@@ -938,7 +943,8 @@ class App(tk.Tk):
         self.roots = {
             name: os.path.join(os.path.expanduser("~"), "Astro", name) for name in SCOPE_LABEL
         }
-        self.starstack = (None, None)  # (version, exe)
+        self.starstack = (None, None)  # (version, exe), once the probe answers
+        self._starstack_probed = False  # until then, have_starstack() goes by memory
         self.job = make_job()  # dies with us; takes every child along
         self._build()
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
@@ -1585,7 +1591,11 @@ class App(tk.Tk):
 
     def _starstack_found(self, found):
         self.starstack = found
+        self._starstack_probed = True
         version, exe = found
+        if (version or "") != self.settings.get("starstack_seen", ""):
+            self.settings["starstack_seen"] = version or ""
+            save_settings(self.settings)
         if version is None:
             self.quick_chk.config(state="disabled", text="quick-look stack (needs starstack)")
             self.install_btn.pack(side="right", padx=(10, 0))
@@ -1800,10 +1810,17 @@ class App(tk.Tk):
         # No scope ticked. "STACK" would be a promise we can't keep without
         # starstack, so the button keeps the app's own verb and the owl says
         # what's missing when it's pressed.
-        return "STACK" if self.starstack[0] else "PULL"
+        return "STACK" if self.have_starstack() else "PULL"
+
+    def have_starstack(self):
+        """Is starstack here? The probe's answer once it has one; before that,
+        what the last launch found, so the button needn't change its mind."""
+        if self._starstack_probed:
+            return self.starstack[0] is not None
+        return bool(self.settings.get("starstack_seen"))
 
     def quick_ok(self):
-        return bool(self.settings.get("quick_look")) and self.starstack[0] is not None
+        return bool(self.settings.get("quick_look")) and self.have_starstack()
 
     def _quick_changed(self):
         self.settings["quick_look"] = bool(self.quick_var.get())
@@ -1896,7 +1913,9 @@ class App(tk.Tk):
             return
         if not os.path.isdir(f):
             self.mode_lbl.config(
-                text="" if self.starstack[0] else "tick a scope above. (No starstack: no stacking.)"
+                text=""
+                if self.have_starstack()
+                else "tick a scope above. (No starstack: no stacking.)"
             )
             return
         if is_night(f):
@@ -1993,8 +2012,14 @@ class App(tk.Tk):
         if not scope and not os.path.isdir(f):
             self.say("tick a scope, or pick a folder. I can't pull a feeling.\n", "bad")
             return
-        if not scope and self.starstack[0] is None:
-            self.say(self.NO_STARSTACK + "\n", "bad")
+        if (not scope or self.quick_ok()) and self.starstack[1] is None:
+            # a stack is wanted and we have no starstack to run. Either the
+            # probe is still out (the first second or two after launch, when
+            # the button went by memory) or there isn't one.
+            if not self._starstack_probed:
+                self.say("one second: still checking for starstack.\n", "bad")
+            else:
+                self.say(self.NO_STARSTACK + "\n", "bad")
             return
         chosen = self.chosen_out_dir()
         if chosen and not os.path.isdir(chosen):
