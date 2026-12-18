@@ -129,10 +129,10 @@ home, installs anything, or touches a thing outside the archive folder you point
 Grab `scopepull-<version>-linux-x86_64` from the same release, make it executable, run it:
 
 ```bash
-chmod +x scopepull-v0.2.3-linux-x86_64
-./scopepull-v0.2.3-linux-x86_64                   # the owl
-./scopepull-v0.2.3-linux-x86_64 --desktop-entry   # ...and into your app menu (GNOME, KDE, XFCE, …)
-./scopepull-v0.2.3-linux-x86_64 --cli …           # the command line
+chmod +x scopepull-v0.2.4-linux-x86_64
+./scopepull-v0.2.4-linux-x86_64                   # the owl
+./scopepull-v0.2.4-linux-x86_64 --desktop-entry   # ...and into your app menu (GNOME, KDE, XFCE, …)
+./scopepull-v0.2.4-linux-x86_64 --cli …           # the command line
 ```
 
 `sha256sum` it against `SHA256SUMS.txt`, same as the exe. The binary is built on Ubuntu 22.04, so
