@@ -928,7 +928,10 @@ class OptionsDialog(tk.Toplevel):
 
 class App(tk.Tk):
     def __init__(self):
-        super().__init__()
+        # The X11 WM_CLASS. GNOME, KDE and the rest tie a window to its .desktop
+        # entry (and so to a pinned dock icon) by this name, matched against
+        # StartupWMClass=scopepull; Tk's default is "Tk", which is every Tk app.
+        super().__init__(className="scopepull")
         self.title("scopepull")
         self.configure(bg=NAVY)
         self._set_icon()
