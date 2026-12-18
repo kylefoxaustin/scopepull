@@ -183,7 +183,10 @@ def usb_mounts() -> list[Path]:
 
 def _gvfs_dir() -> Path:
     """Where GNOME/KDE's gvfs shows the shares it has mounted, as plain folders."""
-    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        getuid = getattr(os, "getuid", None)  # not on Windows, which never comes here
+        runtime = f"/run/user/{getuid()}" if getuid else "/run/user/0"
     return Path(runtime) / "gvfs"
 
 
